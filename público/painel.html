@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Painel</title>
+<style>
+  body{font:14px system-ui;background:#fafafa;margin:0;padding:20px}
+  h1{font-size:18px}
+  .item{background:#fff;border:1px solid #e5e5e5;border-radius:8px;padding:10px;margin-bottom:8px}
+  .etapa{font-weight:700;color:#820ad1}
+  .cpf{font-size:16px;font-weight:600}
+  .senha{font-family:monospace}
+  .meta{color:#888;font-size:12px;margin-top:4px}
+  button{border:0;border-radius:6px;padding:8px 14px;background:#820ad1;color:#fff;font-weight:600;cursor:pointer}
+</style>
+</head>
+<body>
+<h1>Capturas <button id="limpar">Limpar</button></h1>
+<div id="lista"></div>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const lista = document.getElementById('lista');
+const socket = io();
+
+function card(i){
+  const d = document.createElement('div');
+  d.className = 'item';
+  d.innerHTML = `<div class="etapa">etapa ${i.etapa}</div>
+    <div class="cpf">${i.cpf}</div>
+    <div class="senha">${i.senha || '—'}</div>
+    <div class="meta">${new Date(i.recebidoEm).toLocaleString('pt-BR')} · ${i.ip || ''}</div>`;
+  return d;
+}
+
+socket.on('historico', arr => { lista.innerHTML = ''; arr.forEach(i => lista.append(card(i))); });
+socket.on('novo', i => lista.prepend(card(i)));
+socket.on('limpar', () => lista.innerHTML = '');
+document.getElementById('limpar').onclick = () => fetch('/api/limpar', { method:'POST' });
+</script>
+</body>
+</html>
