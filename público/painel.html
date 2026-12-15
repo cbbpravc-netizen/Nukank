@@ -5,38 +5,216 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Painel</title>
 <style>
-  body{font:14px system-ui;background:#fafafa;margin:0;padding:20px}
-  h1{font-size:18px}
+  *{box-sizing:border-box}
+  body{font:14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#fafafa;margin:0;padding:20px;color:#111}
+  header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:6px}
+  h1{font-size:18px;margin:0}
+  .cont{color:#888;font-size:12px;font-weight:400;margin-left:6px}
+  .acoes{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .estado{color:#888;font-size:12px;margin-bottom:14px}
+  .estado.ok{color:#1e7c43}
+  .estado.erro{color:#b3261e}
+  button{border:0;border-radius:6px;padding:8px 14px;background:#820ad1;color:#fff;font-weight:600;cursor:pointer;font-size:13px;font-family:inherit}
+  button:hover{filter:brightness(1.1)}
+  button.fantasma{background:#ececec;color:#333}
+  button.perigo{background:#fdecec;color:#b3261e}
+  label.toggle{display:flex;gap:6px;align-items:center;font-size:12px;color:#888;cursor:pointer;user-select:none}
   .item{background:#fff;border:1px solid #e5e5e5;border-radius:8px;padding:10px;margin-bottom:8px}
   .etapa{font-weight:700;color:#820ad1}
   .cpf{font-size:16px;font-weight:600}
-  .senha{font-family:monospace}
+  .senha{font-family:ui-monospace,Menlo,monospace;cursor:pointer;display:inline-block}
+  .senha.oculta{filter:blur(4px)}
   .meta{color:#888;font-size:12px;margin-top:4px}
-  button{border:0;border-radius:6px;padding:8px 14px;background:#820ad1;color:#fff;font-weight:600;cursor:pointer}
+  .vazio{color:#888;padding:24px 0;text-align:center}
+  .overlay{position:fixed;inset:0;background:rgba(250,250,250,.96);display:none;place-items:center;padding:20px;z-index:10}
+  .overlay.on{display:grid}
+  .box{width:100%;max-width:320px;background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:24px}
+  .box h2{font-size:16px;margin:0 0 4px}
+  .box p{font-size:12.5px;color:#888;margin:0 0 16px}
+  .box input{width:100%;font:inherit;padding:10px 12px;margin-bottom:10px;border-radius:8px;border:1px solid #ddd;background:#fff}
+  .box input:focus{outline:2px solid #820ad1;outline-offset:1px;border-color:transparent}
+  .box button{width:100%;padding:11px}
+  .erro{color:#b3261e;font-size:12.5px;min-height:18px;margin-top:6px}
 </style>
 </head>
 <body>
-<h1>Capturas <button id="limpar">Limpar</button></h1>
-<div id="lista"></div>
+
+<header>
+  <h1>Capturas <span class="cont" id="cont">0 registros</span></h1>
+  <div class="acoes">
+    <label class="toggle"><input type="checkbox" id="mostrar"> mostrar senhas</label>
+    <button class="fantasma" id="csv">Exportar CSV</button>
+    <button class="perigo" id="limpar">Limpar</button>
+    <button class="fantasma" id="sair">Sair</button>
+  </div>
+</header>
+<div id="estado" class="estado">desconectado</div>
+<div id="lista"><p class="vazio">Nenhum registro ainda.</p></div>
+
+<div class="overlay on" id="overlay">
+  <form class="box" id="form">
+    <h2>Acesso ao painel</h2>
+    <p>Credenciais de PAINEL_USER e PAINEL_PASS.</p>
+    <input id="usuario" placeholder="usuário" autocomplete="username" required>
+    <input id="senhaAcesso" type="password" placeholder="senha" autocomplete="current-password" required>
+    <button type="submit">Entrar</button>
+    <div class="erro" id="erro"></div>
+  </form>
+</div>
+
 <script src="/socket.io/socket.io.js"></script>
 <script>
-const lista = document.getElementById('lista');
-const socket = io();
+(() => {
+  'use strict';
 
-function card(i){
-  const d = document.createElement('div');
-  d.className = 'item';
-  d.innerHTML = `<div class="etapa">etapa ${i.etapa}</div>
-    <div class="cpf">${i.cpf}</div>
-    <div class="senha">${i.senha || '—'}</div>
-    <div class="meta">${new Date(i.recebidoEm).toLocaleString('pt-BR')} · ${i.ip || ''}</div>`;
-  return d;
-}
+  const lista   = document.getElementById('lista');
+  const cont    = document.getElementById('cont');
+  const estado  = document.getElementById('estado');
+  const overlay = document.getElementById('overlay');
+  const erro    = document.getElementById('erro');
+  const form    = document.getElementById('form');
 
-socket.on('historico', arr => { lista.innerHTML = ''; arr.forEach(i => lista.append(card(i))); });
-socket.on('novo', i => lista.prepend(card(i)));
-socket.on('limpar', () => lista.innerHTML = '');
-document.getElementById('limpar').onclick = () => fetch('/api/limpar', { method:'POST' });
+  let cred = null;
+  let socket = null;
+  let dados = [];
+  let ocultar = true;
+
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+  const b64 = s => btoa(unescape(encodeURIComponent(s)));
+  const cabecalho = () => ({ Authorization: 'Basic ' + b64(cred.user + ':' + cred.pass) });
+
+  function marcar(texto, classe) {
+    estado.textContent = texto;
+    estado.className = 'estado' + (classe ? ' ' + classe : '');
+  }
+
+  function hora(iso) {
+    const d = iso ? new Date(iso) : null;
+    return d && !isNaN(d) ? d.toLocaleString('pt-BR') : '—';
+  }
+
+  function card(i) {
+    const d = document.createElement('div');
+    d.className = 'item';
+    d.innerHTML = `<div class="etapa">etapa ${esc(i.etapa)}</div>
+      <div class="cpf">${esc(i.cpf)}</div>
+      <div class="senha ${ocultar ? 'oculta' : ''}">${esc(i.senha || '—')}</div>
+      <div class="meta">${esc(hora(i.recebidoEm))} · ${esc(i.ip || '')}</div>`;
+    return d;
+  }
+
+  function renderizar(arr) {
+    dados = arr;
+    lista.textContent = '';
+    cont.textContent = arr.length + (arr.length === 1 ? ' registro' : ' registros');
+
+    if (!arr.length) {
+      lista.innerHTML = '<p class="vazio">Nenhum registro ainda.</p>';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    arr.forEach(i => frag.appendChild(card(i)));
+    lista.appendChild(frag);
+  }
+
+  function deslogar(motivo) {
+    cred = null;
+    sessionStorage.removeItem('painelCred');
+    if (socket) { socket.close(); socket = null; }
+    renderizar([]);
+    overlay.classList.add('on');
+    marcar('desconectado');
+    erro.textContent = motivo || '';
+    document.getElementById('usuario').focus();
+  }
+
+  function conectar(credenciais) {
+    cred = credenciais;
+    sessionStorage.setItem('painelCred', JSON.stringify(cred));
+    overlay.classList.remove('on');
+    erro.textContent = '';
+    marcar('conectando…');
+
+    socket = io('/painel', { auth: { user: cred.user, pass: cred.pass } });
+
+    socket.on('connect', () => marcar('ao vivo', 'ok'));
+    socket.on('disconnect', () => marcar('reconectando…', 'erro'));
+    socket.on('connect_error', e => {
+      if (/autorizado|unauthorized/i.test(e.message)) deslogar('Credenciais recusadas.');
+      else marcar('sem conexão: ' + e.message, 'erro');
+    });
+
+    socket.on('historico', renderizar);
+    socket.on('limpar', () => renderizar([]));
+    socket.on('novo', i => {
+      dados.unshift(i);
+      const vazio = lista.querySelector('.vazio');
+      if (vazio) vazio.remove();
+      lista.prepend(card(i));
+      cont.textContent = dados.length + (dados.length === 1 ? ' registro' : ' registros');
+    });
+  }
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const tentativa = {
+      user: document.getElementById('usuario').value.trim(),
+      pass: document.getElementById('senhaAcesso').value
+    };
+    marcar('validando…');
+
+    try {
+      const r = await fetch('/api/sessao', {
+        headers: { Authorization: 'Basic ' + b64(tentativa.user + ':' + tentativa.pass) },
+        credentials: 'same-origin'
+      });
+      if (!r.ok) { marcar('desconectado'); erro.textContent = 'Credenciais recusadas.'; return; }
+      conectar(tentativa);
+    } catch {
+      marcar('desconectado', 'erro');
+      erro.textContent = 'Servidor inacessível.';
+    }
+  });
+
+  document.getElementById('sair').onclick = () => deslogar();
+
+  document.getElementById('mostrar').onchange = e => {
+    ocultar = !e.target.checked;
+    document.querySelectorAll('.senha').forEach(el => el.classList.toggle('oculta', ocultar));
+  };
+
+  lista.addEventListener('click', e => {
+    if (e.target.classList.contains('senha')) e.target.classList.toggle('oculta');
+  });
+
+  document.getElementById('limpar').onclick = async () => {
+    if (!cred) return;
+    if (!confirm('Apagar todos os registros?')) return;
+    const r = await fetch('/api/limpar', { method: 'POST', headers: cabecalho(), credentials: 'same-origin' });
+    if (r.status === 401) deslogar('Sessão expirada.');
+  };
+
+  document.getElementById('csv').onclick = async () => {
+    if (!cred) return;
+    const r = await fetch('/api/export.csv', { headers: cabecalho(), credentials: 'same-origin' });
+    if (r.status === 401) return deslogar('Sessão expirada.');
+    if (!r.ok) return;
+
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'registros-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const salvo = sessionStorage.getItem('painelCred');
+  if (salvo) {
+    try { conectar(JSON.parse(salvo)); } catch { overlay.classList.add('on'); }
+  }
+})();
 </script>
 </body>
 </html>
